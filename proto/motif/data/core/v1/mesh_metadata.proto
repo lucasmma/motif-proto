@@ -44,16 +44,6 @@ message MeshMetadata {
     google.protobuf.Empty unavailable = 3;
   }
 
-  // Zero-based position of this owner in the ordered parts its generator
-  // produced, when the owner is one part of a generated assembly. Absent when
-  // the owner was not generated as such a part.
-  //
-  // Regeneration can replace every part entity, so a reference that must outlive
-  // it names the placed instance, this position and a face row. The position is
-  // stable only while the generator emits the same parts in the same order; it
-  // does not identify a part across edits that add, remove or reorder parts.
-  optional uint32 part_index = 4;
-
   // Metadata certified against the paired Mesh.
   message Available {
     // Topology for distinct entries of Mesh.data. Missing entries and unassigned
@@ -72,12 +62,9 @@ message MeshMetadata {
 // membership. Source-edge chains are independent of analytical curve support.
 //
 // Indices address only the paired Mesh and these tables, in mesh-local units
-// and coordinates. Alone they are not platform references or durable identities
-// across regeneration or between placements. A consumer that keeps a face row
-// together with MeshMetadata.part_index must confirm that the regenerated part
-// still has the same topology, and treat the reference as unresolved otherwise.
-// Providers validate bounds, connectivity, unit frames and source
-// correspondence without repairing data.
+// and coordinates. They are not platform references or durable identities across
+// regeneration or between placements. Providers validate bounds, connectivity,
+// unit frames and source correspondence without repairing data.
 message GeometryTopology {
   // Zero-based Mesh.data index, following actual emitted-body ordering.
   uint32 geometry_index = 1;
