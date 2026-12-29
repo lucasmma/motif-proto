@@ -2592,7 +2592,7 @@ message SpaceVolumeRepresentation {
 // Tessellates source geometry into a Mesh and matching MeshMetadata. Both
 // outputs address whole components on the same evaluated entity.
 message TessellateShapeWithMetadataBehavior {
-  option (motif.extension.v1.message).component = 285;
+  option (motif.extension.v1.message).component = 289;
 
   // Source Shape to tessellate on the evaluated entity.
   motif.extension.v1.DataReference shape = 1 [

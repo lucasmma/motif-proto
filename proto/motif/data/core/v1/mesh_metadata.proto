@@ -26,7 +26,7 @@ import "motif/extension/v1/options.proto";
 message MeshMetadata {
   // <remove>option (motif.extension.v1.message).component = 284;</remove>
   // <add>
-  option (motif.extension.v1.message).component = 286;
+  option (motif.extension.v1.message).component = 290;
   // </add>
 
   // Required semantic format. Format 1 is defined here. Consumers that do not
