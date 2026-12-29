@@ -8,18 +8,28 @@ syntax = "proto3";
 // https://github.com/protocolbuffers/protobuf/blob/main/docs/options.md
 package motif.extension.v1;
 
+import "buf/validate/validate.proto";
 import "google/protobuf/descriptor.proto";
 import "google/protobuf/empty.proto";
+import "motif/extension/v1/quantity.proto";
 import "motif/extension/v1/type.proto";
 
 // Motif message options.
 extend google.protobuf.MessageOptions {
+  // Motif options for this message, such as its component ID.
   optional MotifMessageOptions message = 1309;
 }
 
 // Motif field options.
 extend google.protobuf.FieldOptions {
+  // Motif options for this field.
   optional MotifFieldOptions field = 1309;
+}
+
+// Motif enum value options.
+extend google.protobuf.EnumValueOptions {
+  // Motif options for this enum value.
+  optional MotifEnumValueOptions enum_value = 1309;
 }
 
 // Motif options applied to a message, via `option (motif.extension.v1.message)`.
@@ -35,6 +45,10 @@ message MotifMessageOptions {
   // Marks the component as auxiliary when present. Source content authored by
   // or on behalf of the user MUST NOT be captured as auxiliary.
   google.protobuf.Empty auxiliary = 2;
+
+  // Marks an empty message as a quantity kind (such as length or angle) and
+  // sets its dimension. See `QuantitySpec`.
+  QuantitySpec quantity = 3;
 }
 
 // Motif options applied to a field, via `option (motif.extension.v1.field)`.
@@ -42,4 +56,29 @@ message MotifFieldOptions {
   // Declares the expected type for a DataReference field. Should be set on all
   // DataReference fields.
   TypeSpec data_reference_expected_type = 1;
+
+  // Names the quantity kind a field holds. See `FieldQuantity`.
+  FieldQuantity quantity = 2;
+}
+
+// Motif options applied to an enum value via `(motif.extension.v1.enum_value)`.
+message MotifEnumValueOptions {
+  // Name aliases and label for a nonzero McpApp value.
+  ReportedApp reported_app = 1;
+}
+
+// Associates exact MCP client names with a public app label.
+message ReportedApp {
+  // UUIDv5 of each exact UTF-8 clientInfo.name in the fixed namespace
+  // 7ea84f11-8f67-586f-ae32-572242a9a5c6. Each UUID must identify only one app.
+  repeated string client_name_uuids = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    unique: true
+    items: {
+      string: {uuid: true}
+    }
+  }];
+
+  // Display label for the app.
+  string display_name = 2 [(buf.validate.field).string.min_len = 1];
 }

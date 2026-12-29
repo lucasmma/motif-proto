@@ -9,8 +9,10 @@ import "motif/extension/v1/options.proto";
 message RevitFamilyType {
   option (motif.extension.v1.message).component = 131;
 
+  // Revit family name.
   string family = 1 [(buf.validate.field).string.max_len = 255];
 
+  // Revit type name within the family.
   string type = 2 [(buf.validate.field).string.max_len = 255];
 }
 
@@ -18,6 +20,7 @@ message RevitFamilyType {
 message RevitCategoryValue {
   option (motif.extension.v1.message).component = 123;
 
+  // The Revit category.
   RevitCategory value = 1;
 }
 
@@ -25,10 +28,14 @@ message RevitCategoryValue {
 message IfcValue {
   option (motif.extension.v1.message).component = 124;
 
+  // The IFC class.
   Ifc value = 1;
 }
 
+// Revit element categories. Each value's comment gives the category's name as
+// Revit displays it.
 enum RevitCategory {
+  // Unspecified; no Revit category is set.
   REVIT_CATEGORY_UNSPECIFIED = 0;
   // Abutment Foundation Tags
   REVIT_CATEGORY_ABUTMENT_FOUNDATION_TAGS = 1;
@@ -138,6 +145,9 @@ enum RevitCategory {
   REVIT_CATEGORY_ASSEMBLY_TAGS = 53;
   // Audio Visual Devices
   REVIT_CATEGORY_AUDIO_VISUAL_DEVICES = 54;
+  // Balusters (`OST_StairsRailingBaluster`). Numbered out of alphabetical order
+  // because enum numbers are wire format and 55 is already taken.
+  REVIT_CATEGORY_BALUSTERS = 444;
   // Bearing Tags
   REVIT_CATEGORY_BEARING_TAGS = 55;
   // Bearings
@@ -437,6 +447,9 @@ enum RevitCategory {
   REVIT_CATEGORY_MATERIAL_TAGS = 200;
   // Materials
   REVIT_CATEGORY_MATERIALS = 201;
+  // Mechanical Control Devices (`OST_MechanicalControlDevices`). Numbered out of
+  // alphabetical order because enum numbers are wire format and 202 is already taken.
+  REVIT_CATEGORY_MECHANICAL_CONTROL_DEVICES = 445;
   // Mechanical Equipment
   REVIT_CATEGORY_MECHANICAL_EQUIPMENT = 202;
   // Mechanical Equipment Set Tags
@@ -551,6 +564,9 @@ enum RevitCategory {
   REVIT_CATEGORY_PLANTING_TAGS = 257;
   // Plate Tags
   REVIT_CATEGORY_PLATE_TAGS = 258;
+  // Plumbing Equipment (`OST_PlumbingEquipment`). Numbered out of alphabetical
+  // order because enum numbers are wire format and 259 is already taken.
+  REVIT_CATEGORY_PLUMBING_EQUIPMENT = 446;
   // Plumbing Fixture Tags
   REVIT_CATEGORY_PLUMBING_FIXTURE_TAGS = 259;
   // Plumbing Fixtures
@@ -853,6 +869,9 @@ enum RevitCategory {
   REVIT_CATEGORY_STRUCTURAL_TRUSS_TAGS = 408;
   // Structural Trusses
   REVIT_CATEGORY_STRUCTURAL_TRUSSES = 409;
+  // Supports (`OST_RailingSupport`). Numbered out of alphabetical order because
+  // enum numbers are wire format and 410 is already taken.
+  REVIT_CATEGORY_SUPPORTS = 447;
   // Switch System
   REVIT_CATEGORY_SWITCH_SYSTEM = 410;
   // Symbol of Light Direction
@@ -867,6 +886,9 @@ enum RevitCategory {
   REVIT_CATEGORY_TELEPHONE_DEVICES = 415;
   // Temporary Structures
   REVIT_CATEGORY_TEMPORARY_STRUCTURES = 416;
+  // Terminations (`OST_RailingTermination`). Numbered out of alphabetical order
+  // because enum numbers are wire format and 417 is already taken.
+  REVIT_CATEGORY_TERMINATIONS = 448;
   // Text Notes
   REVIT_CATEGORY_TEXT_NOTES = 417;
   // Title Blocks
@@ -921,7 +943,10 @@ enum RevitCategory {
   REVIT_CATEGORY_ZONE_TAGS = 442;
 }
 
+// Industry Foundation Classes (IFC) entity classes. Each value's comment gives
+// the IFC class it represents.
 enum Ifc {
+  // Unspecified; no IFC class is set.
   IFC_UNSPECIFIED = 0;
   // IfcAirTerminal
   IFC_AIR_TERMINAL = 1;

@@ -6,6 +6,7 @@ import "buf/validate/validate.proto";
 import "google/protobuf/empty.proto";
 import "google/protobuf/timestamp.proto";
 import "motif/data/external/v1/categories.proto";
+import "motif/extension/v1/options.proto";
 
 // The persistence service stores model state and changeset history.
 //
@@ -17,6 +18,33 @@ import "motif/data/external/v1/categories.proto";
 //
 // Fields named *_id with type bytes are 16-byte UUIDs in RFC 4122 byte order.
 // Model IDs additionally reserve byte 0; it must be 0x00.
+//
+// ApplyChangeset, ApplyChangesetStream, RevertToVersion and RevertOneChange
+// accept optional provenance for the new version. Omission leaves the source
+// unknown.
+//
+// A caller that loses the response to a write cannot tell whether the write
+// was committed. The writes whose repeat would then fail, or report a conflict
+// with the caller's own first attempt, accept an optional idempotency_key:
+// ApplyChangeset, ApplyChangesetStream, RevertToVersion, RevertOneChange,
+// DeleteModel, UndeleteModel, CreateMilestone and UpdateMilestone.
+// ApplyAuxiliary and RemoveMilestone need none, because repeating them
+// succeeds.
+//
+// To use one, generate a random UUID for each write and send the same key, with
+// the same request, on every attempt:
+// - If an earlier attempt was committed, the call returns its original result
+//   and writes nothing, even if the model has changed or been deleted since.
+// - If no earlier attempt was committed, the call is handled as a new write.
+//   Failed and rejected attempts are not remembered.
+// - If the key was committed with a different request or by a different user,
+//   the call returns FAILED_PRECONDITION with ErrorInfo reason
+//   IDEMPOTENCY_KEY_MISMATCH (domain persistence.motif.io), and writes nothing.
+//
+// Keys are scoped to a model and kept for as long as the model is. A key that
+// is not 16 bytes, or is all zeros, returns INVALID_ARGUMENT. A server that
+// predates idempotency_key ignores it, so a repeat sent to one is handled as a
+// new write.
 //
 // buf:lint:ignore SERVICE_SUFFIX
 service Persistence {
@@ -72,13 +100,13 @@ service Persistence {
   // derived artifacts of uploaded documents, etc.).
   rpc ApplyAuxiliary(ApplyAuxiliaryRequest) returns (ApplyAuxiliaryResponse);
 
-  // Lists changeset metadata for a model.
+  // Lists changeset metadata for a model, including any recorded provenance.
   //
   // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
   rpc ListChangesets(ListChangesetRequest) returns (ListChangesetsResponse);
 
   // Lists a model's history as a timeline: one group per calendar day, with
-  // runs of similar consecutive changesets collapsed into groups that can be
+  // consecutive changesets grouped by the requested strategy. Groups can be
   // expanded. Supports filters, either sort order, and jumping straight to a
   // version or milestone. See ListChangesetsIndexRequest.
   //
@@ -142,7 +170,7 @@ service Persistence {
   // buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
   rpc GetChanges(GetChangesRequest) returns (stream VersionedEntityResponse);
 
-  // Applies a streamed changeset atomically.
+  // Applies a streamed changeset atomically using the provenance in its header.
   //
   // Errors: as ApplyChangeset.
   //
@@ -152,10 +180,13 @@ service Persistence {
   rpc ApplyChangesetStream(stream ChangesetStream) returns (ChangesetResponse);
 
   // Creates a new changeset that restores the model to a prior version.
+  // The new version retains the caller's intent, which may be undo or redo.
   rpc RevertToVersion(RevertToVersionRequest) returns (RevertToVersionResponse);
 
   // Creates a changeset that reverses the client-authored effect of one
   // prior changeset version while preserving later non-conflicting changes.
+  // Forward the declared origin to the resulting changeset even when the
+  // reversal can be performed by restoring a prior version.
   rpc RevertOneChange(RevertOneChangeRequest) returns (RevertOneChangeResponse);
 
   // Streams last-changed metadata for a collection of models.
@@ -206,6 +237,10 @@ message Entity {
 message DeleteModelRequest {
   // Target model id. Globally unique across projects.
   bytes model_id = 1;
+
+  // Optional 16-byte UUID that makes repeating the request safe. See the
+  // service description.
+  optional bytes idempotency_key = 2;
 }
 
 // Confirms which model was deleted.
@@ -218,6 +253,10 @@ message DeleteModelResponse {
 message UndeleteModelRequest {
   // Target model id. Globally unique across projects.
   bytes model_id = 1;
+
+  // Optional 16-byte UUID that makes repeating the request safe. See the
+  // service description.
+  optional bytes idempotency_key = 2;
 }
 
 // Confirms which model was undeleted.
@@ -310,6 +349,173 @@ message QueryRequest {
   repeated bytes where_entity_ids = 6;
 }
 
+// Apps recognized from self-reported MCP client names. These labels do not
+// verify client identity. Clients should fall back to MCP for unknown values.
+enum McpApp {
+  // No recognized app. Omit the app field in this case.
+  MCP_APP_UNSPECIFIED = 0;
+  // Codex (codex-mcp-client).
+  MCP_APP_CODEX = 1 [(motif.extension.v1.enum_value).reported_app = {
+    client_name_uuids: ["4a2ecc2c-5ca3-593f-84b7-1e5645e6a024"]
+    display_name: "Codex"
+  }];
+}
+
+// Origin declared by the writer, independent of the authenticated author.
+// Use the opaque IDs in this declaration only to correlate related changes.
+// They do not identify resources accessible through Motif's public APIs.
+message ChangesetWriteProvenance {
+  // A direct edit by Motif AI.
+  message Agent {
+    // Opaque UUID shared by changes in the same conversation.
+    bytes conversation_id = 1 [(buf.validate.field).bytes.len = 16];
+    // Opaque UUID for the same logical turn across retries.
+    bytes turn_id = 2 [(buf.validate.field).bytes.len = 16];
+  }
+
+  // An edit made in the web editor.
+  message RavenWebEditor {
+    // The command the user chose, independent of the RPC used to save it.
+    enum Intent {
+      // An ordinary edit or no command supplied.
+      INTENT_UNSPECIFIED = 0;
+      // Undo a change.
+      INTENT_UNDO = 1;
+      // Redo a change.
+      INTENT_REDO = 2;
+      // Restore a prior version.
+      INTENT_RESTORE = 3;
+    }
+
+    // The initiating command.
+    Intent intent = 1 [(buf.validate.field).enum.defined_only = true];
+  }
+
+  // A Model Context Protocol (MCP) client editing through a model session.
+  message Mcp {
+    // Opaque model session UUID shared by calls in the same MCP session.
+    bytes session_id = 1 [(buf.validate.field).bytes.len = 16];
+    // Exact MCP clientInfo.name for this call, when known. An empty name
+    // or one longer than 128 UTF-8 bytes is ignored without losing the session.
+    optional string reported_client_name = 2;
+  }
+
+  // A direct SDK edit.
+  message Sdk {}
+
+  // An edit made through the Revit plug-in.
+  message RevitPlugin {}
+
+  // A workflow execution, including one launched from a conversation.
+  message Workflow {
+    // Opaque workflow definition ID shared across runs. The writer supplies
+    // a built-in name or a saved workflow's UUID string.
+    string workflow_id = 1 [(buf.validate.field).string = {
+      min_len: 1
+      max_len: 64
+    }];
+    // Opaque execution UUID shared across retries and resumed steps.
+    bytes run_id = 2 [(buf.validate.field).bytes.len = 16];
+    // Opaque conversation UUID when the run belongs to a conversation.
+    optional bytes conversation_id = 3 [(buf.validate.field).bytes.len = 16];
+  }
+
+  // The single source of this version.
+  oneof origin {
+    option (buf.validate.oneof).required = true;
+
+    // Motif AI acting directly.
+    Agent agent = 1;
+    // Web editor.
+    RavenWebEditor raven_web_editor = 2;
+    // MCP, including when the server uses the SDK.
+    Mcp mcp = 3;
+    // SDK used directly.
+    Sdk sdk = 4;
+    // Revit plug-in.
+    RevitPlugin revit_plugin = 5;
+    // Workflow, regardless of how it was started.
+    Workflow workflow = 6;
+  }
+}
+
+// The origin recorded for this version. Identifiers do not grant access.
+// Use the opaque IDs in this origin only to correlate related changes.
+// They do not identify resources accessible through Motif's public APIs.
+message ChangesetProvenance {
+  // A direct edit by Motif AI.
+  message Agent {
+    // Opaque UUID shared by changes in the same conversation.
+    bytes conversation_id = 1 [(buf.validate.field).bytes.len = 16];
+    // Opaque UUID for the same logical turn across retries.
+    bytes turn_id = 2 [(buf.validate.field).bytes.len = 16];
+  }
+
+  // An edit made in the web editor.
+  message RavenWebEditor {
+    // The command the user chose, independent of the RPC used to save it.
+    enum Intent {
+      // An ordinary edit or no command supplied.
+      INTENT_UNSPECIFIED = 0;
+      // Undo a change.
+      INTENT_UNDO = 1;
+      // Redo a change.
+      INTENT_REDO = 2;
+      // Restore a prior version.
+      INTENT_RESTORE = 3;
+    }
+
+    // The initiating command.
+    Intent intent = 1;
+  }
+
+  // A Model Context Protocol (MCP) client editing through a model session.
+  message Mcp {
+    // Opaque model session UUID shared by calls in the same MCP session.
+    bytes session_id = 1 [(buf.validate.field).bytes.len = 16];
+    // Approved app for this report. Treat absent or unknown values as unnamed.
+    optional McpApp app = 2 [(buf.validate.field).enum.not_in = 0];
+  }
+
+  // A direct SDK edit.
+  message Sdk {}
+
+  // An edit made through the Revit plug-in.
+  message RevitPlugin {}
+
+  // A workflow execution, including one launched from a conversation.
+  message Workflow {
+    // Opaque workflow definition ID shared across runs. The writer supplies
+    // a built-in name or a saved workflow's UUID string.
+    string workflow_id = 1 [(buf.validate.field).string = {
+      min_len: 1
+      max_len: 64
+    }];
+    // Opaque execution UUID shared across retries and resumed steps.
+    bytes run_id = 2 [(buf.validate.field).bytes.len = 16];
+    // Opaque conversation UUID when the run belongs to a conversation.
+    optional bytes conversation_id = 3 [(buf.validate.field).bytes.len = 16];
+  }
+
+  // The single source of this version.
+  oneof origin {
+    option (buf.validate.oneof).required = true;
+
+    // Motif AI acting directly.
+    Agent agent = 1;
+    // Web editor.
+    RavenWebEditor raven_web_editor = 2;
+    // MCP, including when the server uses the SDK.
+    Mcp mcp = 3;
+    // SDK used directly.
+    Sdk sdk = 4;
+    // Revit plug-in.
+    RevitPlugin revit_plugin = 5;
+    // Workflow, regardless of how it was started.
+    Workflow workflow = 6;
+  }
+}
+
 // Applies atomic entity changes for one model.
 //
 // The first changeset for a model creates it and binds it to project_id; later
@@ -338,6 +544,15 @@ message Changeset {
   // System changes applied after client changes in the assigned version. This
   // stage uses the same duplicate-key rules as changes but is validated separately.
   repeated Entity derived_changes = 8;
+
+  // Optional origin of the entire changeset, including derived changes.
+  ChangesetWriteProvenance provenance = 9;
+
+  // Optional 16-byte UUID that makes repeating the request safe. See the
+  // service description.
+  // derived_changes is not compared when a key is reused, because it is computed
+  // again on each attempt.
+  optional bytes idempotency_key = 10;
 }
 
 // Requests changeset history for a model. Default: newest first.
@@ -379,6 +594,9 @@ message ChangesetListItem {
     expression: "!has(this.semantic_history) || this.semantic_history.stages.exists(result, result.stage == 69) == this.has_derived"
   };
 
+  // Whether changes committed concurrently with a changeset, after the version
+  // the client had seen, touched the same entities.
+  //
   // buf:lint:ignore ENUM_VALUE_PREFIX
   // buf:lint:ignore ENUM_ZERO_VALUE_SUFFIX
   enum ChangesetRace {
@@ -413,6 +631,9 @@ message ChangesetListItem {
   // Complete result when requested and available. Empty stages are authoritative;
   // omission preserves retained facts.
   SemanticHistory semantic_history = 7;
+
+  // Recorded origin when supplied, independent of semantic history.
+  ChangesetProvenance provenance = 8;
 }
 
 // Complete facts for the enclosing version; replaces retained subsets.
@@ -453,6 +674,7 @@ message SemanticHistory {
 
     // Entity UUID.
     bytes entity_id = 1 [(buf.validate.field).bytes.len = 16];
+    // How the entity's lifecycle changed. Required.
     Verb verb = 2 [(buf.validate.field).enum = {
       defined_only: true
       not_in: [0]
@@ -465,6 +687,8 @@ message SemanticHistory {
 
   // Typed source assignment.
   message Classification {
+    // The classification system and the value assigned in it. Exactly one is
+    // required.
     oneof assignment {
       option (buf.validate.oneof).required = true;
 
@@ -602,6 +826,8 @@ message ChangesetResponse {
   // Populated when ERROR_CONCURRENT_ENTITY_UPDATE is returned.
   ConflictDetails conflict_details = 5;
 
+  // The entities and server version behind an ERROR_CONCURRENT_ENTITY_UPDATE
+  // rejection.
   message ConflictDetails {
     // Entity IDs that were modified by the client _and_ also written to the server after the client's max_known_version.
     repeated bytes entity_ids = 1;
@@ -653,6 +879,15 @@ message ChangesetStream {
 
     // Highest version known when the client produced the streamed changeset.
     int32 max_known_version = 3;
+
+    // Optional origin shared by every batch in this stream.
+    ChangesetWriteProvenance provenance = 4;
+
+    // Optional 16-byte UUID that makes repeating the request safe. See the
+    // service description.
+    // How the changes are split into batches, and derived_changes, are not
+    // compared when a key is reused.
+    optional bytes idempotency_key = 5;
   }
 
   // One ordered batch in a streamed changeset.
@@ -736,6 +971,13 @@ message RevertToVersionRequest {
   // Version whose state will be restored. Must satisfy
   // 1 <= revert_to_version < latest_version.
   int32 revert_to_version = 3;
+
+  // Optional origin of the new version, independent of the restored version.
+  ChangesetWriteProvenance provenance = 4;
+
+  // Optional 16-byte UUID that makes repeating the request safe. See the
+  // service description.
+  optional bytes idempotency_key = 5;
 }
 
 // Identifies the version created by a revert.
@@ -764,6 +1006,13 @@ message RevertOneChangeRequest {
   // versions between 1 and max_known_version, inclusive. Listed versions are
   // excluded from intervening-change conflict detection.
   repeated int32 undo_redo_lineage_versions = 5;
+
+  // Optional origin of the reversal. Preserve it whichever write path is used.
+  ChangesetWriteProvenance provenance = 6;
+
+  // Optional 16-byte UUID that makes repeating the request safe. See the
+  // service description.
+  optional bytes idempotency_key = 7;
 }
 
 // Result of attempting to reverse one changeset version.
@@ -1187,29 +1436,61 @@ message TraverseReferencesResponse {
   }
 }
 
+// How the history index groups consecutive changesets within a day.
+enum HistoryGroupingStrategy {
+  // Same as REPEATED_EDITS. Preserves the default for existing clients.
+  HISTORY_GROUPING_STRATEGY_UNSPECIFIED = 0;
+  // Group by author, action and classification.
+  HISTORY_GROUPING_STRATEGY_REPEATED_EDITS = 1;
+  // Use the declared origin and its grouping key when available.
+  HISTORY_GROUPING_STRATEGY_PROVENANCE_AWARE = 2;
+}
+
+// Origin categories available for filtering changesets.
+enum HistorySource {
+  // No common known source. Invalid as a filter choice.
+  HISTORY_SOURCE_UNSPECIFIED = 0;
+  // Direct Motif AI edit.
+  HISTORY_SOURCE_MOTIF_AI = 1;
+  // Web editor, including undo, redo and restore.
+  HISTORY_SOURCE_RAVEN_WEB_EDITOR = 2;
+  // MCP, regardless of the app.
+  HISTORY_SOURCE_MCP = 3;
+  // Direct SDK edit.
+  HISTORY_SOURCE_SDK = 4;
+  // Revit plug-in.
+  HISTORY_SOURCE_REVIT_PLUGIN = 5;
+  // Workflow, including runs launched by Motif AI.
+  HISTORY_SOURCE_WORKFLOW = 6;
+}
+
 // Requests one page of a model's history index.
 //
 // The index has up to three levels:
 //
 // 1. Days: one group per calendar day in time_zone that has at least one
 //    changeset matching the filter. Listed when parent_group_key is unset.
-// 2. A day's entries: its changesets and repeated-edit groups. Listed when
-//    parent_group_key is the day's group_key.
-// 3. A repeated-edit group's changesets. Listed when parent_group_key is the
-//    group's group_key.
+// 2. A day's changesets and runs, listed with the day's group_key.
+// 3. A run's changesets, listed with the run's group_key.
 //
 // Days are ordered by date, and the entries within a day by version, newest
 // first unless oldest_first is set.
 //
-// A repeated-edit group is a run of two or more consecutive changesets on the
-// same day by the same author that each make the same kind of change (action)
-// to entities, such as Revit elements, with the same classification. A
-// changeset is listed on its own, never in a run, when it makes more than one
-// kind of change or changes entities with different classifications, has no
-// known classification (including while its semantic history is not yet
-// available), was made by RevertToVersion, or has a milestone pointing to it.
-// The server limits the length of a run; a longer run is split into
-// consecutive groups.
+// A run contains at least two consecutive changesets by the same author
+// on the same day. A changeset with a reverted_to_version target or a
+// milestone visible to the caller stands alone and interrupts the run.
+// The server splits long runs into consecutive groups of up to 100 versions.
+//
+// REPEATED_EDITS groups changesets with the same action and classification.
+// A changeset with mixed or unknown actions or classifications stands alone,
+// including while semantic history is unavailable.
+//
+// PROVENANCE_AWARE also splits runs at each change of source.
+// Motif AI groups by conversation across turns, MCP by model session across
+// apps, and workflows by run. These groups do not require semantic history.
+// SDK and Revit edits, web editor undo, redo and restore commands, and edits
+// missing their required grouping key stand alone. Apply REPEATED_EDITS
+// separately to ordinary web editor edits and edits with no declared source.
 //
 // Runs are formed from the whole history and then filtered: a run keeps its
 // boundaries when the filter hides some of its changesets, and is omitted when
@@ -1227,8 +1508,8 @@ message TraverseReferencesResponse {
 // Every request reads current data, so results can change between pages, for
 // example when a milestone moves. Page tokens and group keys are valid only in
 // requests from the same caller with the same model_id, time_zone,
-// oldest_first and filter as the request that returned them; a page token
-// also requires the same parent_group_key.
+// oldest_first, resolved grouping strategy and filter (including the set of
+// sources). A page token also requires the same parent_group_key.
 message ListChangesetsIndexRequest {
   // Target model id. Globally unique across projects.
   bytes model_id = 1 [(buf.validate.field).bytes.len = 16];
@@ -1243,7 +1524,7 @@ message ListChangesetsIndexRequest {
   // Which changesets to list. Unset lists every changeset.
   HistoryIndexFilter filter = 4;
 
-  // The day or repeated-edit group whose entries are listed. Unset lists days.
+  // The day or run whose entries are listed. Unset lists days.
   optional bytes parent_group_key = 5 [(buf.validate.field).bytes.min_len = 1];
 
   // Maximum entries to return, 1 to 500. Server chooses a default. The server
@@ -1267,6 +1548,10 @@ message ListChangesetsIndexRequest {
     // points to.
     bytes around_history_bookmark_id = 9 [(buf.validate.field).bytes.len = 16];
   }
+
+  // Applies to all pages, expansions and focus requests. Omission selects
+  // REPEATED_EDITS.
+  HistoryGroupingStrategy grouping_strategy = 10 [(buf.validate.field).enum.defined_only = true];
 }
 
 // Narrows which changesets the history index lists. A changeset must match
@@ -1307,6 +1592,19 @@ message HistoryIndexFilter {
   // to true. When false, a changeset matches entity_id only if the author's
   // changes include the entity. Has no effect without entity_id.
   optional bool include_system_updates = 6;
+
+  // Match any selected source and every other condition, including author_ids.
+  // An empty set includes changesets without provenance. A nonempty set
+  // excludes them. The order of sources has no significance.
+  repeated HistorySource sources = 7 [(buf.validate.field).repeated = {
+    unique: true
+    items: {
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  }];
 }
 
 // One page of a model's history index.
@@ -1336,7 +1634,7 @@ message HistoryIndexEntry {
   oneof kind {
     option (buf.validate.oneof).required = true;
 
-    // A day or a repeated-edit group. Its entries are listed when
+    // A day or a run. Its entries are listed when
     // parent_group_key is its group_key.
     HistoryIndexGroup group = 1;
 
@@ -1362,6 +1660,9 @@ message HistoryIndexGroup {
 
     // A run of similar consecutive changesets within a day.
     HistoryIndexRepeatedEdits repeated_edits = 4;
+
+    // A run with a shared origin and key. Only for PROVENANCE_AWARE.
+    HistoryIndexAttributedEdits attributed_edits = 5;
   }
 }
 
@@ -1425,6 +1726,82 @@ message HistoryIndexRepeatedEdits {
   // True when any matching changeset in the run also has system updates
   // (ChangesetListItem.has_derived).
   bool has_system_updates = 8;
+
+  // Source shared by the entire run, or UNSPECIFIED if mixed or unknown.
+  HistorySource source = 9;
+}
+
+// A consecutive run by one author in one conversation, session or workflow
+// execution. The range, times, origin and common semantic facts describe the
+// whole run, including any changesets hidden by the filter.
+//
+// Use the opaque conversation, session and run IDs only to correlate related
+// changes. They do not identify resources accessible through Motif's public APIs.
+message HistoryIndexAttributedEdits {
+  option (buf.validate.message).cel = {
+    id: "history_index_attributed_edits.version_order"
+    message: "a run must span at least two versions in increasing order"
+    expression: "this.first_version < this.last_version"
+  };
+  option (buf.validate.message).cel = {
+    id: "history_index_attributed_edits.common_facts"
+    message: "action and classification must both be present or both absent"
+    expression: "has(this.action) == has(this.classification)"
+  };
+
+  // The author of every changeset in the run.
+  bytes author_id = 1 [(buf.validate.field).bytes.len = 16];
+  // Version of the first changeset in the run.
+  int32 first_version = 2 [(buf.validate.field).int32.gt = 0];
+  // Version of the last changeset in the run.
+  int32 last_version = 3 [(buf.validate.field).int32.gt = 0];
+  // Time of the first changeset in the run.
+  google.protobuf.Timestamp first_edit_at = 4 [(buf.validate.field).required = true];
+  // Time of the last changeset in the run.
+  google.protobuf.Timestamp last_edit_at = 5 [(buf.validate.field).required = true];
+  // True when any matching changeset has system updates.
+  bool has_system_updates = 6;
+  // Present with classification only when every changeset has the same
+  // known action and classification.
+  optional SemanticHistory.EntityChange.Verb action = 7 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // Common classification, when action is present.
+  SemanticHistory.Classification classification = 8;
+
+  // The origin and grouping key. Expanded versions retain their full metadata.
+  oneof origin {
+    option (buf.validate.oneof).required = true;
+
+    // A Motif AI conversation, possibly spanning multiple turns.
+    Agent agent = 9;
+    // An MCP model session.
+    Mcp mcp = 10;
+    // One execution of a workflow.
+    Workflow workflow = 11;
+  }
+
+  // Shared Motif AI conversation.
+  message Agent {
+    // Opaque UUID shared by changes in the same conversation.
+    bytes conversation_id = 1 [(buf.validate.field).bytes.len = 16];
+  }
+
+  // Shared MCP model session.
+  message Mcp {
+    // Opaque UUID shared by changes in the same MCP model session.
+    bytes session_id = 1 [(buf.validate.field).bytes.len = 16];
+    // Present only if every version in the entire run resolves to the same
+    // recognized app. The app never affects grouping or pagination.
+    optional McpApp app = 2 [(buf.validate.field).enum.not_in = 0];
+  }
+
+  // Shared workflow execution.
+  message Workflow {
+    // Opaque UUID shared by changes in the same workflow run.
+    bytes run_id = 1 [(buf.validate.field).bytes.len = 16];
+  }
 }
 
 // One changeset in the history index.
@@ -1614,6 +1991,10 @@ message CreateMilestoneRequest {
     defined_only: true
     not_in: [0]
   }];
+
+  // Optional 16-byte UUID that makes repeating the request safe. See the
+  // service description.
+  optional bytes idempotency_key = 6 [(buf.validate.field).bytes.len = 16];
 }
 
 // The created milestone.
@@ -1700,6 +2081,10 @@ message UpdateMilestoneRequest {
   // A model version to move the milestone to. Must not be higher than the
   // model's current version.
   optional int32 target_version = 6 [(buf.validate.field).int32.gt = 0];
+
+  // Optional 16-byte UUID that makes repeating the request safe. See the
+  // service description.
+  optional bytes idempotency_key = 7 [(buf.validate.field).bytes.len = 16];
 }
 
 // The milestone after an update.

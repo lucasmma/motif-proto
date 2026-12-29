@@ -1,7 +1,7 @@
 syntax = "proto3";
 
 // Components specific to models and model-related feature sets: workplanes,
-// sketches, levels, walls, joins, rooms, orientation, and unit settings.
+// sketches, levels, grids, walls, joins, rooms, orientation, and unit settings.
 package motif.data.model.v1;
 
 import "buf/validate/validate.proto";
@@ -74,12 +74,69 @@ message Level {
   option (motif.extension.v1.message).component = 13;
 }
 
+// A straight vertical grid plane. Its origin is placement.origin at model
+// elevation zero. U follows placement.x_axis in the model XY plane. V points
+// along model +Z. GridLineLabel supplies the label and DatumExtent sets the bounds.
+message GridLine {
+  option (motif.extension.v1.message).component = 279;
+
+  // Position and direction in plan. The grid plane's normal is U cross V.
+  // The direction's length must be within 1e-7 of 1. The validation rule
+  // compares squared lengths, so it squares both ends of that interval.
+  motif.data.geometry.v1.CoordinateSystem2 placement = 1 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).cel = {
+      id: "grid_line.origin"
+      message: "the grid origin must be present and finite"
+      expression: "has(this.origin) && [this.origin.x, this.origin.y].all(v, !v.isNan() && !v.isInf())"
+    },
+    (buf.validate.field).cel = {
+      id: "grid_line.direction"
+      message: "the grid direction must have length 1 within 1e-7"
+      expression:
+        "has(this.x_axis) && "
+        "this.x_axis.x * this.x_axis.x + this.x_axis.y * this.x_axis.y >= (1.0 - 1e-7) * (1.0 - 1e-7) && "
+        "this.x_axis.x * this.x_axis.x + this.x_axis.y * this.x_axis.y <= (1.0 + 1e-7) * (1.0 + 1e-7)"
+    }
+  ];
+}
+
+// The label of a grid line, such as "A" or "1".
+message GridLineLabel {
+  option (motif.extension.v1.message).component = 280;
+
+  // The label text.
+  string label = 1;
+}
+
+// Rectangular bounds in meters along a datum's U and V axes. For a GridLine,
+// U measures distance along the line from its placement origin and V measures
+// elevation from model zero.
+message DatumExtent {
+  option (motif.extension.v1.message).component = 281;
+
+  // The rectangle center along U.
+  double center_u = 1 [(buf.validate.field).double.finite = true];
+  // The rectangle center along V.
+  double center_v = 2 [(buf.validate.field).double.finite = true];
+  // The full span along U.
+  double length_u = 3 [(buf.validate.field).double = {
+    gt: 0
+    finite: true
+  }];
+  // The full span along V.
+  double length_v = 4 [(buf.validate.field).double = {
+    gt: 0
+    finite: true
+  }];
+}
+
 // An elevation that is always relative to a model's zero.
 message RelativeElevation {
   option (motif.extension.v1.message).component = 14;
 
   // The elevation, relative to the model's zero, in meters.
-  double elevation = 1;
+  double elevation = 1 [(motif.extension.v1.field).quantity = {type: "motif.data.quantity.v1.Length"}];
 }
 
 // The bounding rectangle of a level — center position plus axis spans, all in
@@ -92,13 +149,13 @@ message LevelExtent {
   option (motif.extension.v1.message).component = 62;
 
   // East-west span, in meters.
-  double width = 1;
+  double width = 1 [(motif.extension.v1.field).quantity = {type: "motif.data.quantity.v1.Length"}];
   // North-south span, in meters.
-  double depth = 2;
+  double depth = 2 [(motif.extension.v1.field).quantity = {type: "motif.data.quantity.v1.Length"}];
   // X coordinate of the level's center, in world meters.
-  double center_x = 3;
+  double center_x = 3 [(motif.extension.v1.field).quantity = {type: "motif.data.quantity.v1.Length"}];
   // Y coordinate of the level's center, in world meters.
-  double center_y = 4;
+  double center_y = 4 [(motif.extension.v1.field).quantity = {type: "motif.data.quantity.v1.Length"}];
 }
 
 // A marker component identifying a default workplane.
@@ -361,7 +418,7 @@ message ResolvedWallSweepInputs {
   // - In `levelAbove` mode:
   //   `top_level_elev - base_level_elev - base_offset + top_offset`.
   // - In `unattachedUp` mode: `top_offset`.
-  double height = 2;
+  double height = 2 [(motif.extension.v1.field).quantity = {type: "motif.data.quantity.v1.Length"}];
 }
 
 // A component which defines a set of exposed parameters.
@@ -384,13 +441,21 @@ message ParameterDeclaration {
   // Defaults selected according to the consuming model's configured length
   // unit. Values are stored in canonical units.
   message PerLengthUnitDefaults {
+    // Default used when the model's length unit is millimeters.
     google.protobuf.Any millimeter = 1;
+    // Default used when the model's length unit is centimeters.
     google.protobuf.Any centimeter = 2;
+    // Default used when the model's length unit is meters.
     google.protobuf.Any meter = 3;
+    // Default used when the model's length unit is kilometers.
     google.protobuf.Any kilometer = 4;
+    // Default used when the model's length unit is inches.
     google.protobuf.Any inch = 5;
+    // Default used when the model's length unit is feet.
     google.protobuf.Any foot = 6;
+    // Default used when the model's length unit is yards.
     google.protobuf.Any yard = 7;
+    // Default used when the model's length unit is miles.
     google.protobuf.Any mile = 8;
   }
 
@@ -429,6 +494,18 @@ message ParameterDeclaration {
   // declaration written before this field carries the same meaning it had
   // previously.
   ParameterMode mode = 8;
+
+  // The kind of quantity a TYPE_DOUBLE parameter holds: the full name of a
+  // message marked with `option (motif.extension.v1.message).quantity`, such
+  // as `motif.data.quantity.v1.Angle`. Values are in the kind's canonical SI
+  // unit. Unset means `motif.data.quantity.v1.Length`, so a declaration written
+  // before this field carries the same meaning it had previously. Ignored for
+  // other types.
+  //
+  // The value must match the kind's full name exactly; there is no
+  // normalization. Only an empty value means `Length`: a name the reader
+  // cannot resolve reads as a plain number, and is kept as is.
+  string quantity = 9;
 }
 
 // One option in a TYPE_STRING parameter's closed choice set.
@@ -1571,6 +1648,9 @@ message CurveBasedGeometryCase {
 
     // Applies only when the resolved Curve2 contains a Circle2.
     CylinderUsingCurveRadiusDefinition circle_radius = 2;
+
+    // Applies only when the resolved Curve2 contains an Ellipse2 or a Nurbs2.
+    ExtrudedSurfaceUsingCurveOffsetDefinition curve_offset = 3;
   }
 }
 
@@ -1645,6 +1725,9 @@ message ReferenceGeometryEntry {
 
     // A cylindrical reference.
     UnboundedCylinder cylinder = 4;
+
+    // A reference surface swept from a curve along a straight direction.
+    UnboundedExtrudedSurface extruded_surface = 5;
   }
 }
 
@@ -1990,6 +2073,23 @@ message CylinderUsingCurveRadiusDefinition {
   ParametricExpression radius_offset = 3 [(buf.validate.field).required = true];
 }
 
+// Constructs an extruded reference surface from a curve offset sideways
+// and swept along a coordinate system's Z axis.
+//
+// The curve is offset within its own plane, to the left of its tangent `u`,
+// along `(-u.y, u.x)`, for a positive offset, then lifted into three
+// dimensions by `coordinate_system`.
+message ExtrudedSurfaceUsingCurveOffsetDefinition {
+  // The two-dimensional curve to offset.
+  Curve2Input curve = 1 [(buf.validate.field).required = true];
+
+  // The coordinate system that lifts the curve into three dimensions.
+  CoordinateSystem3Input coordinate_system = 2 [(buf.validate.field).required = true];
+
+  // Signed distance from the curve, positive to its left.
+  ParametricExpression offset = 3 [(buf.validate.field).required = true];
+}
+
 // A concrete unbounded planar reference.
 message UnboundedPlane {
   // A point on the plane.
@@ -2015,6 +2115,25 @@ message UnboundedCylinder {
 
   // The cylinder radius.
   double radius = 3 [(buf.validate.field).double.gt = 0];
+}
+
+// A concrete reference surface swept from a curve along the Z axis of its
+// coordinate system, unbounded along that axis and bounded by the curve's
+// domain along the curve.
+//
+// Its points are `coordinate_system` applied to `c(t) + s * Z`, where `c` is
+// `curve` offset by `offset` to the left of its tangent, for every `t` in the
+// curve's domain and every real `s`. The curve is stored exactly; a reader
+// computes the offset itself.
+message UnboundedExtrudedSurface {
+  // The frame whose XY plane holds the curve. The surface runs along its Z axis.
+  motif.data.geometry.v1.CoordinateSystem3 coordinate_system = 1 [(buf.validate.field).required = true];
+
+  // The base curve, in the XY plane of `coordinate_system`.
+  motif.data.geometry.v1.Curve2 curve = 2 [(buf.validate.field).required = true];
+
+  // Signed distance from `curve`, positive to its left.
+  double offset = 3;
 }
 
 // Authored recipe for an asset's derived 2D drawing geometry (`Geometry2d`).
@@ -2094,6 +2213,7 @@ message Geometry2dConstruction {
 
 // How an entry's local 2D frame is derived.
 message Geometry2dFrame {
+  // The kind of frame. Exactly one is required.
   oneof source {
     option (buf.validate.oneof).required = true;
 
@@ -2110,8 +2230,11 @@ message Geometry2dFrame {
 // direction. A direction is normalized at construction, so it need not evaluate
 // to a unit vector.
 message Vec3Expr {
+  // The X component. Required.
   ParametricExpression x = 1 [(buf.validate.field).required = true];
+  // The Y component. Required.
   ParametricExpression y = 2 [(buf.validate.field).required = true];
+  // The Z component. Required.
   ParametricExpression z = 3 [(buf.validate.field).required = true];
 }
 
@@ -2125,14 +2248,18 @@ message Vec3Expr {
 // `BuiltinAssetConfiguration.FrameExpr`, which deliberately forbids
 // parameter-dependent axes.)
 message Geometry2dLocalFrame {
+  // The point the drawing plane passes through, used as the 2D origin. Required.
   Vec3Expr origin = 1 [(buf.validate.field).required = true];
+  // The direction of the 2D +X axis. Required.
   Vec3Expr x_axis = 2 [(buf.validate.field).required = true];
+  // The drawing plane's normal. The 2D +Y axis is `z_axis × x_axis`. Required.
   Vec3Expr z_axis = 3 [(buf.validate.field).required = true];
 }
 
 // One constructed 2D curve. Every scalar is a `ParametricExpression`, so the
 // curve follows the instance's resolved parameters.
 message Geometry2dCurveConstruction {
+  // The curve's shape. Exactly one is required.
   oneof kind {
     option (buf.validate.oneof).required = true;
 
@@ -2146,9 +2273,13 @@ message Geometry2dCurveConstruction {
 
 // A line segment between two expression-valued endpoints, in the entry frame.
 message Line2Construction {
+  // X coordinate of the start point, in the entry frame. Required.
   ParametricExpression start_x = 1 [(buf.validate.field).required = true];
+  // Y coordinate of the start point, in the entry frame. Required.
   ParametricExpression start_y = 2 [(buf.validate.field).required = true];
+  // X coordinate of the end point, in the entry frame. Required.
   ParametricExpression end_x = 3 [(buf.validate.field).required = true];
+  // Y coordinate of the end point, in the entry frame. Required.
   ParametricExpression end_y = 4 [(buf.validate.field).required = true];
 }
 
@@ -2157,10 +2288,17 @@ message Line2Construction {
 // from `start_angle` by `sweep_angle` (counterclockwise when positive), so a
 // parameter-selected sign flips the sweep direction.
 message Arc2Construction {
+  // X coordinate of the arc's center, in the entry frame. Required.
   ParametricExpression center_x = 1 [(buf.validate.field).required = true];
+  // Y coordinate of the arc's center, in the entry frame. Required.
   ParametricExpression center_y = 2 [(buf.validate.field).required = true];
+  // The arc's radius. Required.
   ParametricExpression radius = 3 [(buf.validate.field).required = true];
+  // Angle of the arc's start point, in radians from the frame's +X axis.
+  // Required.
   ParametricExpression start_angle = 4 [(buf.validate.field).required = true];
+  // Angle the arc sweeps from `start_angle`, in radians; positive is
+  // counterclockwise. Required.
   ParametricExpression sweep_angle = 5 [(buf.validate.field).required = true];
 }
 

@@ -1,0 +1,76 @@
+# Publishes the platform schema to S3, where Motif runtime services load it from.
+#
+# After Buf CI publishes buf.build/motif/platform to the BSR from main, this
+# builds the module at the commit main points to as a FileDescriptorSet and
+# writes it to the same key in each configured schema bucket. Each object
+# carries the BSR commit ID in its bsr-commit user metadata, and buckets
+# already at that commit are skipped, so running the workflow by hand repairs
+# any bucket a publish missed.
+#
+# AWS access uses GitHub OIDC, with no stored AWS keys. The job requests an
+# identity token and exchanges it for short-lived credentials on the publisher
+# role. That role trusts only tokens for jobs in the bsr-publish environment,
+# which is restricted to main, so pull request and fork runs can't assume it.
+#
+# Configuration lives on the bsr-publish environment:
+#   - secret SCHEMA_ROLE_ARN: the publisher role.
+#   - secret SCHEMA_S3_BUCKETS: comma-separated region:bucket pairs.
+#   - variable SCHEMA_S3_KEY: the object key.
+name: Schema S3
+
+on:
+  workflow_run:
+    workflows: [Buf CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# One publish at a time. Each run resolves main itself, so the last one to run
+# leaves every bucket at the latest commit.
+concurrency:
+  group: schema-s3
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # After Buf CI, only when it published: a successful run for a push to main,
+    # not a pull request or a branch deletion.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    environment: bsr-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+
+      # BUF_TOKEN authenticates the BSR reads, which are otherwise rate limited.
+      - name: Resolve the schema commit
+        id: schema
+        env:
+          BUF_TOKEN: ${{ secrets.BUF_TOKEN }}
+        run: echo "commit=$(mise run schema-commit)" >> "$GITHUB_OUTPUT"
+
+      - name: Build the schema
+        env:
+          BUF_TOKEN: ${{ secrets.BUF_TOKEN }}
+          SCHEMA_COMMIT: ${{ steps.schema.outputs.commit }}
+        run: mise run schema-build
+
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: us-east-2
+          mask-aws-account-id: true
+          role-to-assume: ${{ secrets.SCHEMA_ROLE_ARN }}
+          role-session-name: motif-proto-schema-s3
+
+      - name: Publish
+        env:
+          BUCKETS: ${{ secrets.SCHEMA_S3_BUCKETS }}
+          COMMIT: ${{ steps.schema.outputs.commit }}
+          KEY: ${{ vars.SCHEMA_S3_KEY }}
+        run: tools/publish-schema-s3.sh "$COMMIT" platform.binpb "$KEY" "$BUCKETS"

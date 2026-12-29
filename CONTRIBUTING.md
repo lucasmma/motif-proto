@@ -140,6 +140,14 @@ require Motif review.
 
 ## Component Guidelines
 
+### Documentation Comments
+
+Every message, field, oneof, enum, enum value, service, and RPC needs a leading
+comment that explains what it means, not just its name, with units and
+coordinate frames where they apply, so that people and agents can understand
+how to work with the APIs and types. `buf lint` enforces them through its
+`COMMENTS` rules.
+
 ### References
 
 A component that points at other data **must** use the reference types in
@@ -190,13 +198,11 @@ for more information about each reference type, and
 [`options.proto`](proto/motif/extension/v1/options.proto) for the full set of
 Motif message and field options.
 
-**References are fixed once merged.** The `MOTIF` breaking rules reject adding a
-field that can carry a reference to an existing component type (or to a
-message it contains), retyping a field so that it can, and changing or removing
-a `DataReference` field's expected type (the
-`MOTIF_DATA_REFERENCE_EXPECTED_TYPE_CHANGED` rule). Decide a component's
-references before it merges; to add one later, or to reference a different
-type, define a new component type.
+**Expected types are fixed once merged.** A reference field can be added to an
+existing component type, or to a message it contains, like any other field. The
+`MOTIF_DATA_REFERENCE_EXPECTED_TYPE_CHANGED` breaking rule rejects changing or
+removing a `DataReference` field's expected type; to reference a different type
+of data, add a new field.
 
 ### Deprecating Message Types and Fields
 
@@ -263,7 +269,11 @@ that model. The rules for that schema are in
      [Choosing a Component ID](#choosing-a-component-id)).
 
 2. Build the schema from that directory alone, without its imports, which are
-   read from the platform:
+   read from the platform. If the type imports a file the platform doesn't
+   define, such as a helper type from elsewhere, put that file in your checkout
+   too and add a `--path` for its directory, so it's included. Copying the
+   helper message into the type's own package instead avoids a conflict if the
+   platform later adds the same file.
 
    ```sh
    mkdir -p .model-schema
@@ -412,15 +422,28 @@ Format first, then lint before you push:
 
 ```sh
 mise run format   # buf format -w + taplo fmt
-mise run lint     # buf format check, buf lint, buf breaking, taplo check, component ID checks
+mise run lint     # buf format check, buf lint, buf breaking, taplo check, ID and alias checks
 ```
 
 `mise run lint` covers everything the pull request checks do:
 [Buf CI](.github/workflows/buf.yaml) (build, lint, format, and breaking-change
 detection, which also publishes the module to the Buf Schema Registry on merge
-to `main`) and the [component ID](.github/workflows/component-ids.yaml) gap
-and reserved-ID checks. Because `buf breaking` compares against your local `origin/main` ref,
+to `main`) and the [component ID and MCP app checks](.github/workflows/component-ids.yaml).
+`mise run check-mcp-apps` checks that every named `McpApp` has a display label
+and that each client name UUID maps to exactly one app.
+Because `buf breaking` compares against your local `origin/main` ref,
 fetch before you trust the result.
 
 Other tasks: `mise run next-id`, `mise run check-id-gaps` and
 `mise run check-reserved-ids` (all described above), and `mise tasks` to list everything.
+
+### Publishing
+
+On every merge to `main`, CI publishes the module to the Buf Schema Registry as
+[`buf.build/motif/platform`](https://buf.build/motif/platform)
+(`.github/workflows/buf.yaml`).
+
+The `Schema S3` workflow (`.github/workflows/schema-s3.yaml`) then builds the
+module as a `FileDescriptorSet` and writes it to S3, where Motif runtime services
+load the schema from. Each object carries the BSR commit it was built from in its
+`bsr-commit` metadata.
