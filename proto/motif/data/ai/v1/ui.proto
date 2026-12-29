@@ -59,7 +59,9 @@ message Ui {
   // UI catalogs; not parsed from the body.
   string description = 3 [(buf.validate.field).string.max_len = 1024];
 
-  // An extensible, normalized purpose, such as report, dashboard, or tool.
+  // An extensible, normalized purpose for catalog filtering. HTML reports use
+  // report, dashboard, schedule, checklist, comparison, or issue-tracker.
+  // A missing purpose on a legacy HTML report defaults to report.
   // Purpose does not grant capabilities or declare workflow ownership.
   string purpose = 5 [(buf.validate.field).string = {
     max_len: 64
@@ -109,10 +111,12 @@ enum UiBodyFormat {
 // edits were based on and use changeset concurrency checks. Before advancing
 // that version for an already-open UI, hosts must check intervening definition
 // changes in model history rather than comparing only representation IDs.
-// Replacing a definition atomically resets, migrates, or removes its state;
-// state-only writes preserve the binding and do not rewrite the definition.
+// On replacement, atomically bind compatible state to the new definition,
+// migrate it, or explicitly reset or remove it. State-only writes preserve the
+// binding and do not rewrite the definition. Historical reads use the state
+// and definition at the same owning-model version.
 message UiState {
-  option (motif.extension.v1.message).component = 276;
+  option (motif.extension.v1.message).component = 289;
 
   reserved 1;
   reserved "definition_generation";
@@ -135,9 +139,10 @@ message UiState {
 // A Member component on that entity references its local canonical Ui. Keeping
 // Member separate prevents this model reference from changing its scope.
 // The pin records an observed source version, not proof of data extraction at
-// that version. Associations have their own history and may be absent or many.
+// that version. A host can query current source data when reopening a saved
+// revision. Associations have their own history and may be absent or many.
 message UiSource {
-  option (motif.extension.v1.message).component = 277;
+  option (motif.extension.v1.message).component = 291;
 
   // An authorized, observed version of the source model.
   motif.extension.v1.ModelReference source = 1 [(buf.validate.field).required = true];
